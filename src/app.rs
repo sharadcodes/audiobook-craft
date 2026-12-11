@@ -106,7 +106,6 @@ pub struct AudiobookApp {
     pending_covers: Vec<(String, [usize; 2], Vec<u8>)>,
     covers: std::collections::HashMap<String, egui::TextureHandle>,
     retired_covers: Vec<(u8, egui::TextureHandle)>,
-    logo_tex: Option<egui::TextureHandle>,
     done_indices: std::collections::HashSet<(String, usize)>,
 
     // TTS settings
@@ -118,6 +117,7 @@ pub struct AudiobookApp {
     output_dir: Option<PathBuf>,
     show_settings: bool,
     show_queue: bool,
+    show_about: bool,
 
     // Job state
     is_running: bool,
@@ -136,20 +136,12 @@ pub struct AudiobookApp {
 }
 
 impl AudiobookApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("Failed to create tokio runtime");
         let saved = load_config();
-        let logo_tex = image::load_from_memory(include_bytes!("../assets/logo.png"))
-            .ok()
-            .map(|img| {
-                let rgba = img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                cc.egui_ctx.load_texture("app_logo", color_image, egui::TextureOptions::LINEAR)
-            });
 
         let (tx, rx) = mpsc::channel();
         Self {
@@ -162,7 +154,6 @@ impl AudiobookApp {
             pending_covers: Vec::new(),
             covers: std::collections::HashMap::new(),
             retired_covers: Vec::new(),
-            logo_tex,
             done_indices: std::collections::HashSet::new(),
             tts: saved.tts,
             available_llm_models: vec![
@@ -186,6 +177,7 @@ impl AudiobookApp {
             output_dir: saved.output_dir,
             show_settings: false,
             show_queue: false,
+            show_about: false,
             is_running: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cancel_chapter_flag: Arc::new(AtomicBool::new(false)),
@@ -759,11 +751,6 @@ impl eframe::App for AudiobookApp {
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if let Some(tex) = &self.logo_tex {
-                    ui.add(egui::Image::new((tex.id(), egui::vec2(22.0, 22.0))));
-                }
-                ui.heading("AudiobookCraft");
-                ui.separator();
                 if ui.button("Add Documents (EPUB/MD/TXT/PDF/DOCX)").clicked() {
                     self.open_file();
                 }
@@ -771,6 +758,9 @@ impl eframe::App for AudiobookApp {
                     ui.label(p.file_name().and_then(|n| n.to_str()).unwrap_or(""));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("About").clicked() {
+                        self.show_about = !self.show_about;
+                    }
                     if ui.button("Settings").clicked() {
                         self.show_settings = !self.show_settings;
                     }
@@ -1120,6 +1110,27 @@ impl eframe::App for AudiobookApp {
                 }
             });
         self.show_settings = show_settings;
+
+        let mut show_about = self.show_about;
+        egui::Window::new("About AudiobookCraft")
+            .open(&mut show_about)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                ui.heading("AudiobookCraft");
+                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                ui.add_space(6.0);
+                ui.label("Author: Sharad Raj Singh Maurya");
+                ui.label("License: MIT");
+                ui.add_space(4.0);
+                ui.hyperlink_to("Website: https://sharadraj.in", "https://sharadraj.in");
+                ui.hyperlink_to(
+                    "GitHub: https://github.com/sharadcodes/audiobook-craft",
+                    "https://github.com/sharadcodes/audiobook-craft",
+                );
+            });
+        self.show_about = show_about;
 
         let mut show_queue = self.show_queue;
         egui::Window::new("Conversion Queue & Progress")

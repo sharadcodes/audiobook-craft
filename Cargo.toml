@@ -2,6 +2,10 @@
 name = "audiobook-craft"
 version = "0.1.5"
 edition = "2021"
+authors = ["Sharad Raj Singh Maurya <dev_sharad@outlook.com>"]
+license = "MIT"
+homepage = "https://sharadraj.in"
+repository = "https://github.com/sharadcodes/audiobook-craft"
 description = "Native Rust desktop app that converts EPUB, MD, TXT, PDF, and DOCX into audiobooks via OpenAI-compatible TTS endpoints."
 
 [package.metadata.deb]
