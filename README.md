@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="AudiobookCraft Logo" width="96" />
+</p>
+
 # AudiobookCraft
 
 A native Rust (`egui` + `wgpu`) desktop app that converts **EPUB, Markdown, TXT, PDF, and DOCX** files into audiobooks using **OpenAI-compatible TTS endpoints** (Supertonic, Kokoro-FastAPI, OpenAI, OpenRouter) with optional **LLM-powered chapter filtering**.
@@ -58,3 +62,7 @@ In **Settings**, enable **Use separate TTS endpoint** with `http://127.0.0.1:778
 docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
 ```
 In **Settings**, set **TTS Base URL** to `http://127.0.0.1:8880/v1`, model `kokoro`, and click **Fetch Voices**.
+
+## License
+
+Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 [Sharad Raj Singh Maurya](https://sharadraj.in).
