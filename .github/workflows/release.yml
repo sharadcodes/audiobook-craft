@@ -18,15 +18,12 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: audiobook-craft.exe
-            archive: audiobook-craft-windows-x86_64.zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin: audiobook-craft
-            archive: audiobook-craft-linux-x86_64.tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
             bin: audiobook-craft
-            archive: audiobook-craft-macos-arm64.tar.gz
 
     runs-on: ${{ matrix.os }}
 
@@ -51,27 +48,55 @@ jobs:
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Package Windows archive
+      - name: Package Windows (.exe + .zip)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath "${{ matrix.archive }}"
+          mkdir dist
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/audiobook-craft-windows-x86_64.exe"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath "dist/audiobook-craft-windows-x86_64.zip"
 
-      - name: Package Unix archive
-        if: runner.os != 'Windows'
+      - name: Package macOS (.app + .dmg)
+        if: runner.os == 'macOS'
         run: |
-          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
+          mkdir -p dist dmg_stage/AudiobookCraft.app/Contents/MacOS
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dmg_stage/AudiobookCraft.app/Contents/MacOS/audiobook-craft"
+          chmod +x "dmg_stage/AudiobookCraft.app/Contents/MacOS/audiobook-craft"
+          cat > dmg_stage/AudiobookCraft.app/Contents/Info.plist << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>audiobook-craft</string>
+            <key>CFBundleIdentifier</key><string>com.sharadcodes.audiobook-craft</string>
+            <key>CFBundleName</key><string>AudiobookCraft</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${{ github.ref_name }}</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "AudiobookCraft" -srcfolder dmg_stage -ov -format UDZO "dist/audiobook-craft-macos-arm64.dmg"
+
+      - name: Package Linux (.tar.gz + .deb)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          tar -czf "dist/audiobook-craft-linux-x86_64.tar.gz" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
+          cargo install cargo-deb --locked
+          cargo deb --no-build --target ${{ matrix.target }} -o "dist/audiobook-craft-linux-x86_64.deb"
 
       - name: Upload to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.archive }}
+          files: dist/*
           generate_release_notes: true
 
       - name: Upload workflow artifact (manual dispatch)
         if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.archive }}
-          path: ${{ matrix.archive }}
+          name: release-${{ matrix.os }}
+          path: dist/*

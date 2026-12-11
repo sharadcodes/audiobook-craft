@@ -10,8 +10,11 @@ A native Rust (`egui` + `wgpu`) desktop app that converts **EPUB, Markdown, TXT,
 
 ## Installation
 
-### Option 1: Prebuilt Binary (Recommended)
-Download the latest release for Windows, Linux, or macOS from the **Releases** page, extract it, and run `audiobook-craft.exe` (or `./audiobook-craft`).
+### Option 1: Prebuilt Installer / Binary (Recommended)
+Download from [Releases](https://github.com/sharadcodes/audiobook-craft/releases):
+- **Windows:** `audiobook-craft-windows-x86_64.exe` (portable, double-click to run) or `.zip`
+- **macOS (Apple Silicon):** `audiobook-craft-macos-arm64.dmg` (drag `AudiobookCraft.app` to Applications)
+- **Linux:** `audiobook-craft-linux-x86_64.deb` (`sudo apt install ./audiobook-craft-linux-x86_64.deb`) or `.tar.gz`
 
 ### Option 2: Install Locally with Cargo
 ```powershell
