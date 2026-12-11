@@ -31,4 +31,4 @@ cargo test
 cargo run --release
 ```
 
-Settings are saved locally in `config.json` (gitignored), and logs are written to `logs/audiobook-craft.log.*` (gitignored).
+Settings (`config.json`) and logs (`logs/audiobook-craft.log.*`) are stored in your OS-standard user directories (`%APPDATA%` / `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, `~/.config` / `~/.local/share` on Linux).

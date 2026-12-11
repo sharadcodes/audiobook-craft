@@ -13,7 +13,7 @@
 - **Optional external tool:** `ffmpeg` on `PATH` for clean remuxing of multi-chunk non-WAV audio (`mp3`, `flac`, `ogg`, `opus`, `aac`). WAV merging is pure Rust.
 
 ## Architecture & File Map
-- `src/main.rs` — Entry point; initializes global `tracing` rolling daily file logs (`logs/audiobook-craft.log.*`, filter `audiobook_craft=info,warn`) and launches `eframe::run_native`.
+- `src/main.rs` — Entry point; initializes global `tracing` rolling daily file logs in the OS-standard local data dir (`ProjectDirs::data_local_dir()/logs`, filter `audiobook_craft=info,warn`) and launches `eframe::run_native`.
 - `src/parser.rs` — Document parsers (`parse_document`, `extract_epub_cover`, `chunk_text`, `strip_control_chars`):
   - **EPUB:** Iterates OPF `<spine>` in serial order, resolves titles from `doc.toc` first (falling back to `h1`/`h2`/`h3`), extracts leaf block elements (`p, h1..h6, li, blockquote`) so inline tags (`<i>`, `<em>`) don't split words, and converts `<br>` to spaces.
   - **PDF:** Page-wise extraction via `pdf_extract`, stripping NUL/control characters (`strip_control_chars`).

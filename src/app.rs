@@ -46,12 +46,25 @@ impl Default for SavedConfig {
 }
 
 fn config_path() -> PathBuf {
+    if let Some(proj) = directories::ProjectDirs::from("com", "sharadcodes", "AudiobookCraft") {
+        let dir = proj.config_dir();
+        let _ = std::fs::create_dir_all(dir);
+        return dir.join("config.json");
+    }
     PathBuf::from("config.json")
 }
 
 fn load_config() -> SavedConfig {
-    if let Ok(data) = std::fs::read_to_string(config_path()) {
+    let std_path = config_path();
+    if let Ok(data) = std::fs::read_to_string(&std_path) {
         if let Ok(cfg) = serde_json::from_str::<SavedConfig>(&data) {
+            return cfg;
+        }
+    }
+    // Fallback: migrate local dev config.json if present
+    if let Ok(data) = std::fs::read_to_string("config.json") {
+        if let Ok(cfg) = serde_json::from_str::<SavedConfig>(&data) {
+            save_config(&cfg);
             return cfg;
         }
     }
@@ -1090,7 +1103,7 @@ impl eframe::App for AudiobookApp {
                         max_chars: self.max_chars,
                         output_dir: self.output_dir.clone(),
                     });
-                    self.status_text = "Settings saved to config.json.".into();
+                    self.status_text = format!("Settings saved to {}.", config_path().display());
                 }
             });
         self.show_settings = show_settings;

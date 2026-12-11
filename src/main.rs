@@ -4,8 +4,18 @@ mod tts;
 
 use app::AudiobookApp;
 
+fn log_dir() -> std::path::PathBuf {
+    if let Some(proj) = directories::ProjectDirs::from("com", "sharadcodes", "AudiobookCraft") {
+        let dir = proj.data_local_dir().join("logs");
+        let _ = std::fs::create_dir_all(&dir);
+        return dir;
+    }
+    std::path::PathBuf::from("logs")
+}
+
 fn main() -> eframe::Result<()> {
-    let file_appender = tracing_appender::rolling::daily("logs", "audiobook-craft.log");
+    let logs_path = log_dir();
+    let file_appender = tracing_appender::rolling::daily(&logs_path, "audiobook-craft.log");
     let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
     tracing_subscriber::fmt()
         .with_env_filter(
