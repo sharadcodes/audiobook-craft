@@ -46,7 +46,7 @@ impl Default for SavedConfig {
 }
 
 fn config_path() -> PathBuf {
-    if let Some(proj) = directories::ProjectDirs::from("com", "sharadcodes", "AudiobookCraft") {
+    if let Some(proj) = directories::ProjectDirs::from("in", "sharadraj", "AudiobookCraft") {
         let dir = proj.config_dir();
         let _ = std::fs::create_dir_all(dir);
         return dir.join("config.json");

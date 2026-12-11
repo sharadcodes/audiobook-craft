@@ -5,7 +5,7 @@ mod tts;
 use app::AudiobookApp;
 
 fn log_dir() -> std::path::PathBuf {
-    if let Some(proj) = directories::ProjectDirs::from("com", "sharadcodes", "AudiobookCraft") {
+    if let Some(proj) = directories::ProjectDirs::from("in", "sharadraj", "AudiobookCraft") {
         let dir = proj.data_local_dir().join("logs");
         let _ = std::fs::create_dir_all(&dir);
         return dir;
