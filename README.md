@@ -42,7 +42,7 @@ A native Rust (`egui` + `wgpu`) desktop app that converts **EPUB, Markdown, TXT,
 Most audiobook pipelines send a list of chapters to a generative chat LLM (`/chat/completions`) and hope the model returns valid JSON without dropping chapters. **AudiobookCraft** supports both modes side-by-side and defaults to **non-autoregressive Decision Models** (`POST /api/alpha/decisions`, e.g. `perplexity/pplx-decider-v1.3:free`).
 
 ### Why Decision Models for Chapter Filtering
-- **Single-Pass Calibrated Probabilities:** Each segment is evaluated via a `noul` (boolean) question returning a calibrated probability in `[0.0, 1.0]` (`1` output token) instead of autoregressive prose/JSON generation—eliminating malformed JSON and fence-stripping edge cases.
+- **Single-Pass Calibrated Probabilities:** Each segment is evaluated via a `noul` (boolean) question returning a calibrated probability in `[0.0, 1.0]` (`1` output token) instead of autoregressive prose/JSON generation, eliminating malformed JSON and fence-stripping edge cases.
 - **Bounded Concurrency (`O(1)` Wall-Clock Scaling):** Segments are dispatched concurrently via `tokio::task::JoinSet` gated by `tokio::sync::Semaphore(8)`, keeping wall-clock time near single-request latency regardless of book length.
 - **Zero Cost Option:** `perplexity/pplx-decider-v1.3:free` runs at **$0.00** (including under OpenRouter Zero Data Retention guardrails), while paid deciders (`typesafe/jev-1.14`, `liquid/d1.2`) charge **$0** for completion tokens.
 
@@ -121,4 +121,4 @@ In **Settings**, set **TTS Base URL** to `http://127.0.0.1:8880/v1`, model `koko
 
 ## License
 
-Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 [Sharad Raj Singh Maurya](https://sharadraj.in).
+Licensed under the [MIT License](LICENSE). Copyright (c) 2026 [Sharad Raj Singh Maurya](https://sharadraj.in).
