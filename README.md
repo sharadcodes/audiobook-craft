@@ -32,3 +32,29 @@ cargo run --release
 ```
 
 Settings (`config.json`) and logs (`logs/audiobook-craft.log.*`) are stored in your OS-standard user directories (`%APPDATA%` / `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, `~/.config` / `~/.local/share` on Linux).
+
+## Optional Prerequisites & Local TTS Backends
+
+### FFmpeg *(for multi-chunk MP3 / FLAC / OGG / OPUS / AAC merging; WAV works without it)*
+```powershell
+# Windows
+winget install Gyan.FFmpeg
+
+# macOS
+brew install ffmpeg
+
+# Ubuntu / Debian
+sudo apt install -y ffmpeg
+```
+
+### Local TTS: Supertonic
+```powershell
+supertonic serve --host 0.0.0.0 --port 7788
+```
+In **Settings**, enable **Use separate TTS endpoint** with `http://127.0.0.1:7788/v1`, model `supertonic-3`, format `wav`, and click **Fetch Voices**.
+
+### Local TTS: Kokoro-FastAPI (Docker)
+```powershell
+docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
+```
+In **Settings**, set **TTS Base URL** to `http://127.0.0.1:8880/v1`, model `kokoro`, and click **Fetch Voices**.
