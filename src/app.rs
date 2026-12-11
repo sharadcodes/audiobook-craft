@@ -1,5 +1,8 @@
 use crate::parser::{extract_epub_cover, parse_document, DocumentSegment};
-use crate::tts::{fetch_models, fetch_voices, filter_story_chapters, synthesize_chapter, synthesize_segment, ChapterResult, TtsConfig};
+use crate::tts::{
+    fetch_models, fetch_voices, filter_story_chapters, synthesize_chapter, synthesize_segment,
+    ChapterResult, TtsConfig,
+};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -110,6 +113,7 @@ pub struct AudiobookApp {
 
     // TTS settings
     tts: TtsConfig,
+    available_decision_models: Vec<String>,
     available_llm_models: Vec<String>,
     llm_model_search: String,
     available_models: Vec<String>,
@@ -156,7 +160,16 @@ impl AudiobookApp {
             retired_covers: Vec::new(),
             done_indices: std::collections::HashSet::new(),
             tts: saved.tts,
+            available_decision_models: vec![
+                "perplexity/pplx-decider-v1.3:free".into(),
+                "perplexity/pplx-decider-flash-v1.3:free".into(),
+                "typesafe/jev-1.14".into(),
+                "liquid/d1.2".into(),
+                "microsoft/microsoft-decision-1.1".into(),
+                "baseten/joey-1".into(),
+            ],
             available_llm_models: vec![
+                "openai/gpt-4o-mini".into(),
                 "deepseek/deepseek-v4.1-flash".into(),
                 "qwen/qwen4-35b-a3b".into(),
             ],
@@ -528,17 +541,36 @@ impl AudiobookApp {
         let client = self.client.clone();
         let base_url = self.tts.base_url.clone();
         let api_key = self.tts.api_key.clone();
-        let model = self.tts.llm_model.clone();
-        let custom_prompt = self.tts.llm_filter_prompt.clone();
+        let use_decision = self.tts.use_decision_model;
+        let (model, custom_prompt) = if use_decision {
+            (
+                self.tts.decision_model.clone(),
+                self.tts.decision_instructions.clone(),
+            )
+        } else {
+            (
+                self.tts.llm_model.clone(),
+                self.tts.llm_filter_prompt.clone(),
+            )
+        };
+        let mode_label = if use_decision { "Decision Model" } else { "LLM" };
         self.status_text = match only_file {
-            Some(f) => format!("Filtering '{f}' with LLM..."),
-            None => "Filtering all chapters with LLM...".into(),
+            Some(f) => format!("Filtering '{f}' with {mode_label}..."),
+            None => format!("Filtering all chapters with {mode_label}..."),
         };
 
         self.rt.spawn(async move {
-            let res = filter_story_chapters(&client, &base_url, &api_key, &model, &custom_prompt, &summaries)
-                .await
-                .map_err(|e| e.to_string());
+            let res = filter_story_chapters(
+                &client,
+                &base_url,
+                &api_key,
+                use_decision,
+                &model,
+                &custom_prompt,
+                &summaries,
+            )
+            .await
+            .map_err(|e| e.to_string());
             let _ = tx.send(WorkerMsg::ChaptersFiltered(keys, res));
         });
     }
@@ -979,8 +1011,8 @@ impl eframe::App for AudiobookApp {
             .resizable(true)
             .default_width(480.0)
             .show(ctx, |ui| {
-                ui.heading("LLM Endpoint (Chapter Filtering)");
-                egui::Grid::new("llm_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.heading("Chapter Filtering API");
+                egui::Grid::new("filter_auth_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label("Base URL:");
                     ui.text_edit_singleline(&mut self.tts.base_url);
                     ui.end_row();
@@ -988,41 +1020,80 @@ impl eframe::App for AudiobookApp {
                     ui.label("API Key:");
                     ui.add(egui::TextEdit::singleline(&mut self.tts.api_key).password(true));
                     ui.end_row();
+                });
 
-                    ui.label("LLM Model:");
-                    ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.tts.llm_model);
-                        if ui.button("Fetch").clicked() && !self.is_running {
-                            self.start_fetch_llm_models();
-                        }
+                ui.add_space(6.0);
+                let mut use_decision = self.tts.use_decision_model;
+                if ui.checkbox(&mut use_decision, "Use Decision Model (/api/alpha/decisions)").changed() {
+                    self.tts.use_decision_model = use_decision;
+                }
+                ui.add_enabled_ui(self.tts.use_decision_model, |ui| {
+                    egui::Grid::new("decision_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                        ui.label("Decision Model:");
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut self.tts.decision_model);
+                            egui::ComboBox::from_id_salt("decision_model_combo")
+                                .selected_text(format!("Pick ({})", self.available_decision_models.len()))
+                                .show_ui(ui, |ui| {
+                                    for m in &self.available_decision_models {
+                                        ui.selectable_value(&mut self.tts.decision_model, m.clone(), m);
+                                    }
+                                });
+                        });
+                        ui.end_row();
+
+                        ui.label("Instructions:");
                         ui.add(
-                            egui::TextEdit::singleline(&mut self.llm_model_search)
-                                .desired_width(110.0)
-                                .hint_text("Filter..."),
+                            egui::TextEdit::multiline(&mut self.tts.decision_instructions)
+                                .desired_rows(3)
+                                .desired_width(360.0),
                         );
-                        let q = self.llm_model_search.to_lowercase();
-                        let filtered: Vec<&String> = self
-                            .available_llm_models
-                            .iter()
-                            .filter(|m| q.is_empty() || m.to_lowercase().contains(&q))
-                            .collect();
-                        egui::ComboBox::from_id_salt("llm_model_combo")
-                            .selected_text(format!("Pick ({})", filtered.len()))
-                            .show_ui(ui, |ui| {
-                                for m in filtered {
-                                    ui.selectable_value(&mut self.tts.llm_model, m.clone(), m);
-                                }
-                            });
+                        ui.end_row();
                     });
-                    ui.end_row();
+                });
 
-                    ui.label("Filter Prompt:");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.tts.llm_filter_prompt)
-                            .desired_rows(3)
-                            .desired_width(360.0),
-                    );
-                    ui.end_row();
+                ui.add_space(6.0);
+                let mut use_llm = !self.tts.use_decision_model;
+                if ui.checkbox(&mut use_llm, "Use LLM (/chat/completions)").changed() {
+                    self.tts.use_decision_model = !use_llm;
+                }
+                ui.add_enabled_ui(!self.tts.use_decision_model, |ui| {
+                    egui::Grid::new("llm_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                        ui.label("LLM Model:");
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut self.tts.llm_model);
+                            if ui.button("Fetch").clicked() && !self.is_running {
+                                self.start_fetch_llm_models();
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.llm_model_search)
+                                    .desired_width(110.0)
+                                    .hint_text("Search..."),
+                            );
+                            let q = self.llm_model_search.to_lowercase();
+                            let filtered: Vec<&String> = self
+                                .available_llm_models
+                                .iter()
+                                .filter(|m| q.is_empty() || m.to_lowercase().contains(&q))
+                                .collect();
+                            egui::ComboBox::from_id_salt("llm_model_combo")
+                                .selected_text(format!("Pick ({})", filtered.len()))
+                                .show_ui(ui, |ui| {
+                                    for m in filtered {
+                                        ui.selectable_value(&mut self.tts.llm_model, m.clone(), m);
+                                    }
+                                });
+                        });
+                        ui.end_row();
+
+                        ui.label("Filter Prompt:");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.tts.llm_filter_prompt)
+                                .desired_rows(3)
+                                .desired_width(360.0),
+                        );
+                        ui.end_row();
+                    });
                 });
 
                 ui.add_space(6.0);

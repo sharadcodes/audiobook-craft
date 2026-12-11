@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct TtsConfig {
     pub base_url: String,
     pub api_key: String,
+    pub use_decision_model: bool,
+    pub decision_model: String,
+    pub decision_instructions: String,
     pub llm_model: String,
     pub llm_filter_prompt: String,
     pub use_separate_tts_endpoint: bool,
@@ -24,7 +27,10 @@ impl Default for TtsConfig {
         Self {
             base_url: "https://openrouter.ai/api/v1".to_string(),
             api_key: String::new(),
-            llm_model: "deepseek/deepseek-v4.1-flash".to_string(),
+            use_decision_model: true,
+            decision_model: "perplexity/pplx-decider-v1.3:free".to_string(),
+            decision_instructions: "Return true if this segment is actual story/book content (Prologue, Chapters, Epilogue, Afterword, Short Stories). Return false if it is front/back matter (Cover, Title page, Copyright, Table of Contents, Dedication, Acknowledgements, About the Author, Note, or Illustration-only).".to_string(),
+            llm_model: "openai/gpt-4o-mini".to_string(),
             llm_filter_prompt: "You are preparing an audiobook. Below is a list of document segments with their index, title, character count, and text preview.\nReturn ONLY a JSON array of integer indices to KEEP (actual story/content chapters: Prologue, Chapters, Epilogue, Afterword, Short Stories).\nExclude Copyright pages, Table of Contents, Cover/Title pages, and tiny Illustration-only pages.".to_string(),
             use_separate_tts_endpoint: true,
             tts_base_url: "http://127.0.0.1:7788/v1".to_string(),
@@ -433,16 +439,72 @@ struct ChatChoiceMsg {
     content: String,
 }
 
-/// Ask the LLM (`POST {base_url}/chat/completions`) which segment indices are actual
-/// story/content chapters vs front/back matter (Copyright, TOC, Illustration-only pages).
+/// Derive the Decisions API URL from a base URL (e.g. `https://openrouter.ai/api/v1` ->
+/// `https://openrouter.ai/api/alpha/decisions`).
+pub fn decisions_endpoint_url(base_url: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    if let Some(root) = trimmed.strip_suffix("/api/v1") {
+        format!("{root}/api/alpha/decisions")
+    } else if let Some(root) = trimmed.strip_suffix("/v1") {
+        format!("{root}/alpha/decisions")
+    } else {
+        format!("{trimmed}/api/alpha/decisions")
+    }
+}
+
+/// Zero-error parser for LLM / decision-model chapter index responses.
+/// Accepts `[1, 2]`, `{"keep": [1, 2]}`, markdown-fenced JSON, or plain number lists.
+pub fn parse_keep_indices(content: &str) -> Result<Vec<usize>> {
+    let trimmed = content.trim();
+    if let Ok(arr) = serde_json::from_str::<Vec<usize>>(trimmed) {
+        return Ok(arr);
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(obj) = val.as_object() {
+            for v in obj.values() {
+                if let Some(arr) = v.as_array() {
+                    let nums: Vec<usize> = arr
+                        .iter()
+                        .filter_map(|x| x.as_u64().map(|n| n as usize))
+                        .collect();
+                    return Ok(nums);
+                }
+            }
+        }
+    }
+    if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']')) {
+        if end >= start {
+            if let Ok(arr) = serde_json::from_str::<Vec<usize>>(&trimmed[start..=end]) {
+                return Ok(arr);
+            }
+        }
+    }
+    let nums: Vec<usize> = trimmed
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<usize>().ok())
+        .collect();
+    if !nums.is_empty() {
+        return Ok(nums);
+    }
+    anyhow::bail!("Could not parse chapter indices from LLM response")
+}
+
+/// Ask the Decision Model (`/api/alpha/decisions`) or LLM (`/chat/completions`) which segment
+/// indices are actual story/content chapters vs front/back matter.
 pub async fn filter_story_chapters(
     client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
+    use_decision_model: bool,
     model: &str,
     custom_prompt: &str,
     summaries: &[(usize, String, usize, String)],
 ) -> Result<Vec<usize>> {
+    if use_decision_model {
+        return filter_with_decisions_api(client, base_url, api_key, model, custom_prompt, summaries).await;
+    }
+
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let mut list_text = String::new();
     for (idx, title, chars, preview) in summaries {
@@ -485,12 +547,88 @@ pub async fn filter_story_chapters(
         .map(|c| c.message.content.as_str())
         .unwrap_or("[]");
 
-    // Extract JSON array even if wrapped in markdown fences
-    let start = content.find('[').unwrap_or(0);
-    let end = content.rfind(']').map(|i| i + 1).unwrap_or(content.len());
-    let keep: Vec<usize> = serde_json::from_str(&content[start..end])
-        .context("LLM did not return a valid JSON array of indices")?;
-    Ok(keep)
+    parse_keep_indices(content)
+}
+
+async fn filter_with_decisions_api(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    custom_prompt: &str,
+    summaries: &[(usize, String, usize, String)],
+) -> Result<Vec<usize>> {
+    let url = decisions_endpoint_url(base_url);
+    let instructions = format!(
+        "Return true if this segment is actual story/book content (Prologue, Chapters, Epilogue, Afterword, Short Stories). \
+         Return false if it is front/back matter (Cover, Title page, Copyright, Table of Contents, Dedication, Acknowledgements, About the Author, Note, or Illustration-only).\n{}",
+        custom_prompt.trim()
+    );
+
+    tracing::info!(
+        "POST {url} (model={}) for {} segment(s) via Decisions API",
+        model.trim(),
+        summaries.len()
+    );
+
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let mut set = tokio::task::JoinSet::new();
+
+    for (idx, title, chars, preview) in summaries.iter().cloned() {
+        let client = client.clone();
+        let url = url.clone();
+        let api_key = api_key.trim().to_string();
+        let model = model.trim().to_string();
+        let instructions = instructions.clone();
+        let sem = sem.clone();
+
+        set.spawn(async move {
+            let _permit = sem.acquire().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let state = format!("Segment: \"{title}\" ({chars} characters)\nPreview: {preview}");
+            let payload = serde_json::json!({
+                "model": model,
+                "state": state,
+                "questions": {
+                    "keep": {
+                        "type": "noul",
+                        "instructions": instructions,
+                    }
+                }
+            });
+
+            let mut req = client.post(&url).json(&payload);
+            if !api_key.is_empty() {
+                req = req.bearer_auth(&api_key);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to connect to {url}: {e:#}"))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let err_body = resp.text().await.unwrap_or_default();
+                anyhow::bail!("Decisions API error HTTP {status}: {err_body}");
+            }
+            let val: serde_json::Value = resp.json().await.context("Invalid Decisions API JSON")?;
+            let ans = &val["answers"]["keep"];
+            let keep = ans["noul"]
+                .as_f64()
+                .map(|p| p >= 0.5)
+                .or_else(|| ans["value"].as_bool())
+                .unwrap_or(false);
+            Ok::<(usize, bool), anyhow::Error>((idx, keep))
+        });
+    }
+
+    let mut kept = Vec::new();
+    while let Some(res) = set.join_next().await {
+        let (idx, keep) = res.map_err(|e| anyhow::anyhow!("Task join error: {e}"))??;
+        if keep {
+            kept.push(idx);
+        }
+    }
+    kept.sort_unstable();
+    Ok(kept)
 }
 
 #[cfg(test)]
@@ -527,5 +665,24 @@ mod tests {
         let (_, pcm_start, pcm_len) = find_wav_data_chunk(&merged).expect("data chunk");
         assert_eq!(pcm_len, 8);
         assert_eq!(&merged[pcm_start..pcm_start + pcm_len], &[1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn test_parse_keep_indices_formats() {
+        assert_eq!(parse_keep_indices("[5, 6]").unwrap(), vec![5, 6]);
+        assert_eq!(parse_keep_indices(r#"{"keep": [5, 6]}"#).unwrap(), vec![5, 6]);
+        assert_eq!(
+            parse_keep_indices("```json\n[5, 6]\n```").unwrap(),
+            vec![5, 6]
+        );
+        assert_eq!(parse_keep_indices("Keep: 5, 6").unwrap(), vec![5, 6]);
+    }
+
+    #[test]
+    fn test_decisions_endpoint_url() {
+        assert_eq!(
+            decisions_endpoint_url("https://openrouter.ai/api/v1"),
+            "https://openrouter.ai/api/alpha/decisions"
+        );
     }
 }
