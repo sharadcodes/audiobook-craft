@@ -1,0 +1,8 @@
+/target/
+/logs/
+config.json
+*.pdb
+*.wav
+*.mp3
+*.flac
+*.ogg
