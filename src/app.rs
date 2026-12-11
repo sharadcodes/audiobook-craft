@@ -106,6 +106,7 @@ pub struct AudiobookApp {
     pending_covers: Vec<(String, [usize; 2], Vec<u8>)>,
     covers: std::collections::HashMap<String, egui::TextureHandle>,
     retired_covers: Vec<(u8, egui::TextureHandle)>,
+    logo_tex: Option<egui::TextureHandle>,
     done_indices: std::collections::HashSet<(String, usize)>,
 
     // TTS settings
@@ -135,12 +136,20 @@ pub struct AudiobookApp {
 }
 
 impl AudiobookApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("Failed to create tokio runtime");
         let saved = load_config();
+        let logo_tex = image::load_from_memory(include_bytes!("../assets/logo.png"))
+            .ok()
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                cc.egui_ctx.load_texture("app_logo", color_image, egui::TextureOptions::LINEAR)
+            });
 
         let (tx, rx) = mpsc::channel();
         Self {
@@ -153,6 +162,7 @@ impl AudiobookApp {
             pending_covers: Vec::new(),
             covers: std::collections::HashMap::new(),
             retired_covers: Vec::new(),
+            logo_tex,
             done_indices: std::collections::HashSet::new(),
             tts: saved.tts,
             available_llm_models: vec![
@@ -749,6 +759,9 @@ impl eframe::App for AudiobookApp {
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                if let Some(tex) = &self.logo_tex {
+                    ui.add(egui::Image::new((tex.id(), egui::vec2(22.0, 22.0))));
+                }
                 ui.heading("AudiobookCraft");
                 ui.separator();
                 if ui.button("Add Documents (EPUB/MD/TXT/PDF/DOCX)").clicked() {

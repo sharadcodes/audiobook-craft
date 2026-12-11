@@ -1,6 +1,6 @@
 [package]
 name = "audiobook-craft"
-version = "0.1.2"
+version = "0.1.5"
 edition = "2021"
 description = "Native Rust desktop app that converts EPUB, MD, TXT, PDF, and DOCX into audiobooks via OpenAI-compatible TTS endpoints."
 

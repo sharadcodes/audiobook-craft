@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod parser;
 mod tts;
@@ -28,8 +30,13 @@ fn main() -> eframe::Result<()> {
 
     tracing::info!("Starting AudiobookCraft");
 
+    let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
