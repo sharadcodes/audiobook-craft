@@ -8,7 +8,21 @@ A native Rust (`egui` + `wgpu`) desktop app that converts **EPUB, Markdown, TXT,
 - **Live Queue & Progress:** Dedicated Queue window with per-chapter/per-chunk progress, live additions while running, per-item removal/cancellation, and instant abort.
 - **Audio Merging:** Pure-Rust RIFF/WAV chunk-aware merging (`wav`), plus `ffmpeg` concat support for `mp3`, `flac`, `ogg`, `opus`, and `aac`.
 
-## Quick Start
+## Installation
+
+### Option 1: Prebuilt Binary (Recommended)
+Download the latest release for Windows, Linux, or macOS from the **Releases** page, extract it, and run `audiobook-craft.exe` (or `./audiobook-craft`).
+
+### Option 2: Install Locally with Cargo
+```powershell
+# From this cloned repository (puts audiobook-craft in ~/.cargo/bin)
+cargo install --path .
+
+# Or directly from GitHub
+cargo install --git https://github.com/sharadcodes/audiobook-craft.git
+```
+
+### Option 3: Build & Run from Source
 ```powershell
 cargo test
 cargo run --release
