@@ -12,6 +12,31 @@ A native Rust (`egui` + `wgpu`) desktop app that converts **EPUB, Markdown, TXT,
 - **Live Queue & Progress:** Dedicated Queue window with per-chapter/per-chunk progress, live additions while running, per-item removal/cancellation, and instant abort.
 - **Audio Merging:** Pure-Rust RIFF/WAV chunk-aware merging (`wav`), plus `ffmpeg` concat support for `mp3`, `flac`, `ogg`, `opus`, and `aac`.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="assets/screenshots/main.png" alt="Main Window" width="100%" /><br />
+      <sub><b>Main Workspace</b></sub>
+    </td>
+    <td align="center">
+      <img src="assets/screenshots/settings.png" alt="TTS & Endpoint Settings" width="100%" /><br />
+      <sub><b>TTS &amp; LLM Endpoint Settings</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="assets/screenshots/queue.png" alt="Conversion Queue & Progress" width="100%" /><br />
+      <sub><b>Conversion Queue &amp; Progress</b></sub>
+    </td>
+    <td align="center">
+      <img src="assets/screenshots/about.png" alt="About AudiobookCraft" width="100%" /><br />
+      <sub><b>About</b></sub>
+    </td>
+  </tr>
+</table>
+
 ## Installation
 
 ### Option 1: Prebuilt Installer / Binary (Recommended)
