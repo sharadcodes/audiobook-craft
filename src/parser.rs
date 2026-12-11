@@ -63,6 +63,75 @@ pub fn parse_document(path: &Path, max_chars: usize) -> Result<Vec<DocumentSegme
     Ok(final_segments)
 }
 
+/// Confirmed structured metadata extracted from a document.
+#[derive(Debug, Clone, Default)]
+pub struct BookMetadata {
+    pub title: Option<String>,
+    pub volume: Option<String>,
+}
+
+/// Extract confirmed title and volume metadata from EPUB OPF or DOCX `docProps/core.xml`.
+pub fn extract_book_metadata(path: &Path) -> BookMetadata {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "epub" => extract_epub_metadata(path).unwrap_or_default(),
+        "docx" => BookMetadata {
+            title: extract_docx_title(path),
+            volume: None,
+        },
+        _ => BookMetadata::default(),
+    }
+}
+
+fn extract_epub_metadata(path: &Path) -> Option<BookMetadata> {
+    let doc = epub::doc::EpubDoc::new(path).ok()?;
+    let title = doc
+        .mdata("title")
+        .map(|m| m.value.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let volume = doc
+        .mdata("calibre:series_index")
+        .or_else(|| doc.mdata("group-position"))
+        .map(|m| m.value.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    Some(BookMetadata { title, volume })
+}
+
+fn extract_docx_title(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut core_xml = archive.by_name("docProps/core.xml").ok()?;
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut core_xml, &mut xml).ok()?;
+
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    let mut in_title = false;
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Start(e)) => {
+                in_title = e.name().as_ref().ends_with(b":title") || e.name().as_ref() == b"title";
+            }
+            Ok(quick_xml::events::Event::Text(t)) if in_title => {
+                let val = t.unescape().ok()?.trim().to_string();
+                if !val.is_empty() {
+                    return Some(val);
+                }
+            }
+            Ok(quick_xml::events::Event::End(_)) => in_title = false,
+            Ok(quick_xml::events::Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Extract cover image bytes from an EPUB if available.
 pub fn extract_epub_cover(path: &Path) -> Option<Vec<u8>> {
     let ext = path.extension()?.to_str()?.to_lowercase();

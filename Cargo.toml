@@ -1,6 +1,6 @@
 [package]
 name = "audiobook-craft"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 authors = ["Sharad Raj Singh Maurya <dev_sharad@outlook.com>"]
 license = "MIT"

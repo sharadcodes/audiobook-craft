@@ -1,7 +1,7 @@
-use crate::parser::{extract_epub_cover, parse_document, DocumentSegment};
+use crate::parser::{extract_book_metadata, extract_epub_cover, parse_document, BookMetadata, DocumentSegment};
 use crate::tts::{
-    fetch_models, fetch_voices, filter_story_chapters, synthesize_chapter, synthesize_segment,
-    ChapterResult, TtsConfig,
+    extract_title_volume_with_llm, fetch_models, fetch_voices, filter_story_chapters,
+    format_audio_intro, synthesize_chapter, synthesize_segment, ChapterResult, TtsConfig,
 };
 use eframe::egui;
 use std::path::PathBuf;
@@ -14,7 +14,14 @@ enum WorkerMsg {
     ModelsFetched(Result<Vec<String>, String>),
     VoicesFetched(Result<Vec<String>, String>),
     VoiceTested(Result<PathBuf, String>),
-    ChaptersFiltered(Vec<(String, usize)>, Result<Vec<usize>, String>),
+    ChaptersFiltered(Vec<(String, usize)>, Result<(Vec<usize>, Option<f64>), String>),
+    MetadataExtracted {
+        file_name: String,
+        title: Option<String>,
+        volume: Option<String>,
+        cost: Option<f64>,
+    },
+    CostAdded(f64),
     ChapterDone(String, usize),
     ChapterCancelled(String, usize),
     ChapterStarted(String, usize, usize, usize),
@@ -22,6 +29,7 @@ enum WorkerMsg {
         file_name: String,
         path: PathBuf,
         segments: Vec<DocumentSegment>,
+        metadata: BookMetadata,
         cover_rgba: Option<([usize; 2], Vec<u8>)>,
         error: Option<String>,
     },
@@ -109,6 +117,7 @@ pub struct AudiobookApp {
     pending_covers: Vec<(String, [usize; 2], Vec<u8>)>,
     covers: std::collections::HashMap<String, egui::TextureHandle>,
     retired_covers: Vec<(u8, egui::TextureHandle)>,
+    book_meta: std::collections::HashMap<String, BookMetadata>,
     done_indices: std::collections::HashSet<(String, usize)>,
 
     // TTS settings
@@ -137,6 +146,8 @@ pub struct AudiobookApp {
     queued_indices: std::collections::HashSet<(String, usize)>,
     queue_items: Vec<QueueEntry>,
     total_queued: Arc<AtomicUsize>,
+    session_cost_usd: f64,
+    session_cost_known: bool,
 }
 
 impl AudiobookApp {
@@ -158,6 +169,7 @@ impl AudiobookApp {
             pending_covers: Vec::new(),
             covers: std::collections::HashMap::new(),
             retired_covers: Vec::new(),
+            book_meta: std::collections::HashMap::new(),
             done_indices: std::collections::HashSet::new(),
             tts: saved.tts,
             available_decision_models: vec![
@@ -204,6 +216,8 @@ impl AudiobookApp {
             queued_indices: std::collections::HashSet::new(),
             queue_items: Vec::new(),
             total_queued: Arc::new(AtomicUsize::new(0)),
+            session_cost_usd: 0.0,
+            session_cost_known: false,
         }
     }
 
@@ -273,8 +287,12 @@ impl AudiobookApp {
                     tracing::error!("Voice test failed: {e}");
                     self.status_text = format!("Voice test failed: {e}");
                 }
-                WorkerMsg::ChaptersFiltered(keys, Ok(keep)) => {
+                WorkerMsg::ChaptersFiltered(keys, Ok((keep, cost))) => {
                     self.pending_tasks = self.pending_tasks.saturating_sub(1);
+                    if let Some(c) = cost {
+                        self.session_cost_usd += c;
+                        self.session_cost_known = true;
+                    }
                     let mut kept = 0;
                     let total_scoped = keys.len();
                     for (prompt_idx, (fname, seg_idx)) in keys.into_iter().enumerate() {
@@ -296,6 +314,29 @@ impl AudiobookApp {
                     self.pending_tasks = self.pending_tasks.saturating_sub(1);
                     tracing::error!("Chapter filter failed: {e}");
                     self.status_text = format!("Chapter filter failed: {e}");
+                }
+                WorkerMsg::MetadataExtracted {
+                    file_name,
+                    title,
+                    volume,
+                    cost,
+                } => {
+                    self.pending_tasks = self.pending_tasks.saturating_sub(1);
+                    if let Some(c) = cost {
+                        self.session_cost_usd += c;
+                        self.session_cost_known = true;
+                    }
+                    let meta = self.book_meta.entry(file_name).or_default();
+                    if let Some(t) = title {
+                        meta.title = Some(t);
+                    }
+                    if let Some(v) = volume {
+                        meta.volume = Some(v);
+                    }
+                }
+                WorkerMsg::CostAdded(c) => {
+                    self.session_cost_usd += c;
+                    self.session_cost_known = true;
                 }
                 WorkerMsg::ChapterStarted(file_name, idx, chunk, total_chunks) => {
                     if let Some(q) = self
@@ -330,6 +371,7 @@ impl AudiobookApp {
                     file_name,
                     path,
                     segments,
+                    metadata,
                     cover_rgba,
                     error,
                 } => {
@@ -337,9 +379,23 @@ impl AudiobookApp {
                         tracing::error!("Parse error for {file_name}: {err}");
                         self.status_text = format!("Error loading {file_name}: {err}");
                     } else {
+                        let meta_title = metadata.title.clone();
+                        let sample_text = segments
+                            .iter()
+                            .take(3)
+                            .map(|s| s.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .chars()
+                            .take(500)
+                            .collect::<String>();
+                        self.book_meta.insert(file_name.clone(), metadata);
                         let count = segments.len();
                         for s in segments {
                             self.segments.push(s);
+                        }
+                        if self.tts.prepend_book_title || self.tts.prepend_volume {
+                            self.start_extract_metadata(file_name.clone(), meta_title, sample_text);
                         }
                         if self.selected_idx.is_none() && !self.segments.is_empty() {
                             self.selected_idx = Some(0);
@@ -429,6 +485,7 @@ impl AudiobookApp {
                         .to_string();
                     match parse_document(&path, max_chars) {
                         Ok(segments) => {
+                            let metadata = extract_book_metadata(&path);
                             let cover_rgba = extract_epub_cover(&path).and_then(|bytes| {
                                 let img = image::load_from_memory(&bytes).ok()?;
                                 let resized = img.resize(220, 310, image::imageops::FilterType::Lanczos3);
@@ -440,6 +497,7 @@ impl AudiobookApp {
                                 file_name,
                                 path,
                                 segments,
+                                metadata,
                                 cover_rgba,
                                 error: None,
                             });
@@ -449,6 +507,7 @@ impl AudiobookApp {
                                 file_name,
                                 path,
                                 segments: Vec::new(),
+                                metadata: BookMetadata::default(),
                                 cover_rgba: None,
                                 error: Some(e.to_string()),
                             });
@@ -462,6 +521,7 @@ impl AudiobookApp {
 
     fn remove_file_group(&mut self, file_name: &str) {
         self.segments.retain(|s| s.file_name != file_name);
+        self.book_meta.remove(file_name);
         if let Some(tex) = self.covers.remove(file_name) {
             // Defer dropping TextureHandle so wgpu never frees a texture still referenced in this frame
             self.retired_covers.push((3, tex));
@@ -575,6 +635,51 @@ impl AudiobookApp {
         });
     }
 
+    fn start_extract_metadata(
+        &mut self,
+        file_name: String,
+        meta_title: Option<String>,
+        sample_text: String,
+    ) {
+        let can_use_lm = !self.tts.api_key.trim().is_empty()
+            || (!self.tts.base_url.contains("openrouter.ai")
+                && !self.tts.base_url.contains("api.openai.com"));
+        if !can_use_lm {
+            return;
+        }
+        let tx = self.tx.clone();
+        self.pending_tasks += 1;
+        let client = self.client.clone();
+        let base_url = self.tts.base_url.clone();
+        let api_key = self.tts.api_key.clone();
+        let model = self.tts.llm_model.clone();
+        self.rt.spawn(async move {
+            let (title, volume, cost) = match extract_title_volume_with_llm(
+                &client,
+                &base_url,
+                &api_key,
+                &model,
+                &file_name,
+                meta_title.as_deref(),
+                &sample_text,
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(e) => {
+                    tracing::warn!("LM metadata extraction failed for {file_name}: {e}");
+                    (None, None, None)
+                }
+            };
+            let _ = tx.send(WorkerMsg::MetadataExtracted {
+                file_name,
+                title,
+                volume,
+                cost,
+            });
+        });
+    }
+
     fn start_fetch_models(&mut self) {
         let tx = self.tx.clone();
         self.pending_tasks += 1;
@@ -685,9 +790,11 @@ impl AudiobookApp {
         let skipped_queue = self.skipped_queue.clone();
         let total_queued = self.total_queued.clone();
         let max_chars = self.max_chars;
+        let mut book_meta = self.book_meta.clone();
 
         self.rt.spawn(async move {
             let mut completed_chapters = 0usize;
+            let mut intro_done_books = std::collections::HashSet::<String>::new();
             while let Ok(seg) = job_rx.try_recv() {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = tx.send(WorkerMsg::Finished(Err("Cancelled by user".into())));
@@ -699,7 +806,58 @@ impl AudiobookApp {
                     }
                 }
                 cancel_chapter.store(false, Ordering::Relaxed);
-                let chunks = crate::parser::chunk_text(&seg.text, max_chars);
+
+                let mut seg_text = seg.text.clone();
+                if (cfg.prepend_book_title || cfg.prepend_volume)
+                    && intro_done_books.insert(seg.file_name.clone())
+                {
+                    let meta = book_meta.entry(seg.file_name.clone()).or_default();
+                    let need_title = cfg.prepend_book_title
+                        && meta.title.as_deref().map_or(true, |s| s.trim().is_empty());
+                    let need_vol = cfg.prepend_volume
+                        && meta.volume.as_deref().map_or(true, |s| s.trim().is_empty());
+                    let can_use_lm = !cfg.api_key.trim().is_empty()
+                        || (!cfg.base_url.contains("openrouter.ai")
+                            && !cfg.base_url.contains("api.openai.com"));
+                    if (need_title || need_vol) && can_use_lm {
+                        if let Ok((lm_title, lm_vol, cost)) = extract_title_volume_with_llm(
+                            &client,
+                            &cfg.base_url,
+                            &cfg.api_key,
+                            &cfg.llm_model,
+                            &seg.file_name,
+                            meta.title.as_deref(),
+                            &seg.text,
+                        )
+                        .await
+                        {
+                            if let Some(c) = cost {
+                                let _ = tx.send(WorkerMsg::CostAdded(c));
+                            }
+                            if meta.title.as_deref().map_or(true, |s| s.trim().is_empty()) {
+                                meta.title = lm_title;
+                            }
+                            if meta.volume.as_deref().map_or(true, |s| s.trim().is_empty()) {
+                                meta.volume = lm_vol;
+                            }
+                        }
+                    }
+                    let fallback_title = std::path::Path::new(&seg.file_name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_string());
+                    let effective_title = meta.title.as_deref().or(fallback_title.as_deref());
+                    if let Some(intro) = format_audio_intro(
+                        effective_title,
+                        meta.volume.as_deref(),
+                        cfg.prepend_book_title,
+                        cfg.prepend_volume,
+                    ) {
+                        seg_text = format!("{intro}{seg_text}");
+                    }
+                }
+
+                let chunks = crate::parser::chunk_text(&seg_text, max_chars);
                 let stem = std::path::Path::new(&seg.file_name)
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -812,6 +970,11 @@ impl eframe::App for AudiobookApp {
             ui.horizontal(|ui| {
                 ui.add(egui::ProgressBar::new(self.progress).desired_width(220.0).show_percentage());
                 ui.label(&self.status_text);
+                if self.session_cost_known {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(format!("Session Cost: ${:.6}", self.session_cost_usd));
+                    });
+                }
             });
         });
 
@@ -829,6 +992,7 @@ impl eframe::App for AudiobookApp {
                 }
                 if ui.small_button("Clear").clicked() && !self.is_running {
                     self.segments.clear();
+                    self.book_meta.clear();
                     self.selected_idx = None;
                     self.done_indices.clear();
                     for (_, tex) in self.covers.drain() {
@@ -898,6 +1062,34 @@ impl eframe::App for AudiobookApp {
                                         remove_req = Some(file_name.clone());
                                     }
                                 });
+                                if self.tts.prepend_book_title || self.tts.prepend_volume {
+                                    let meta = self.book_meta.entry(file_name.clone()).or_default();
+                                    if self.tts.prepend_book_title {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Title:");
+                                            let title_buf = meta.title.get_or_insert_with(|| {
+                                                std::path::Path::new(&file_name)
+                                                    .file_stem()
+                                                    .and_then(|s| s.to_str())
+                                                    .unwrap_or("")
+                                                    .to_string()
+                                            });
+                                            let w = ui.available_width().max(80.0);
+                                            ui.add(egui::TextEdit::singleline(title_buf).desired_width(w));
+                                        });
+                                    }
+                                    if self.tts.prepend_volume {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Vol:");
+                                            let vol_buf = meta.volume.get_or_insert_with(String::new);
+                                            ui.add(
+                                                egui::TextEdit::singleline(vol_buf)
+                                                    .desired_width(50.0)
+                                                    .hint_text("auto"),
+                                            );
+                                        });
+                                    }
+                                }
                                 egui::CollapsingHeader::new(egui::RichText::new(file_name.as_str()).strong())
                                     .default_open(true)
                                     .show(ui, |ui| {
@@ -1167,6 +1359,13 @@ impl eframe::App for AudiobookApp {
 
                     ui.label("Max Chunk Chars:");
                     ui.add(egui::DragValue::new(&mut self.max_chars).range(500..=16000));
+                    ui.end_row();
+
+                    ui.label("Audio Intro:");
+                    ui.vertical(|ui| {
+                        ui.checkbox(&mut self.tts.prepend_book_title, "Prepend Book Title");
+                        ui.checkbox(&mut self.tts.prepend_volume, "Prepend Volume");
+                    });
                     ui.end_row();
                 });
 

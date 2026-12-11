@@ -10,6 +10,7 @@ A native Rust (`egui` + `wgpu`) desktop app that converts **EPUB, Markdown, TXT,
 - **Formats:** EPUB (TOC-backed serial chapters + cover preview), PDF (page-wise), Markdown & DOCX (heading-wise), TXT (BOM-aware).
 - **Dual Endpoints & Decision Models:** Separate **Chapter Filtering** (parallel OpenRouter Decision Models like `perplexity/pplx-decider-v1.3:free` or chat LLMs to strip front/back matter) and **TTS Endpoint** (e.g., local Supertonic, Kokoro-FastAPI, or OpenAI).
 - **Live Queue & Progress:** Dedicated Queue window with per-chapter/per-chunk progress, live additions while running, per-item removal/cancellation, and instant abort.
+- **Audio Intro & Session Cost:** Optional **Prepend Book Title** and **Prepend Volume** toggles extract metadata from EPUB OPF / DOCX `core.xml` (with LM fallback), show editable per-book `Title:` / `Vol:` fields, and track OpenRouter `usage.cost` live in the status bar.
 - **Audio Merging:** Pure-Rust RIFF/WAV chunk-aware merging (`wav`), plus `ffmpeg` concat support for `mp3`, `flac`, `ogg`, `opus`, and `aac`.
 
 ## Screenshots

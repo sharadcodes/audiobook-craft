@@ -20,6 +20,8 @@ pub struct TtsConfig {
     pub voice: String,
     pub response_format: String,
     pub speed: f32,
+    pub prepend_book_title: bool,
+    pub prepend_volume: bool,
 }
 
 impl Default for TtsConfig {
@@ -39,6 +41,8 @@ impl Default for TtsConfig {
             voice: "F1".to_string(),
             response_format: "wav".to_string(),
             speed: 1.0,
+            prepend_book_title: false,
+            prepend_volume: false,
         }
     }
 }
@@ -424,21 +428,6 @@ struct ChatMessage<'a> {
     content: &'a str,
 }
 
-#[derive(Debug, Deserialize)]
-struct ChatResponse {
-    choices: Vec<ChatChoice>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ChatChoice {
-    message: ChatChoiceMsg,
-}
-
-#[derive(Debug, Deserialize)]
-struct ChatChoiceMsg {
-    content: String,
-}
-
 /// Derive the Decisions API URL from a base URL (e.g. `https://openrouter.ai/api/v1` ->
 /// `https://openrouter.ai/api/alpha/decisions`).
 pub fn decisions_endpoint_url(base_url: &str) -> String {
@@ -450,6 +439,108 @@ pub fn decisions_endpoint_url(base_url: &str) -> String {
     } else {
         format!("{trimmed}/api/alpha/decisions")
     }
+}
+
+/// Format the spoken intro prepended to the start of a book's first chapter.
+pub fn format_audio_intro(
+    title: Option<&str>,
+    volume: Option<&str>,
+    include_title: bool,
+    include_volume: bool,
+) -> Option<String> {
+    let t = title.filter(|_| include_title).map(str::trim).filter(|s| !s.is_empty());
+    let v = volume.filter(|_| include_volume).map(str::trim).filter(|s| !s.is_empty());
+
+    match (t, v) {
+        (Some(title), Some(vol)) => {
+            let t_lc = title.to_ascii_lowercase();
+            let v_lc = vol.to_ascii_lowercase();
+            let already_has_vol = t_lc.contains(&format!("volume {v_lc}"))
+                || t_lc.contains(&format!("vol. {v_lc}"))
+                || t_lc.contains(&format!("vol {v_lc}"));
+            if already_has_vol {
+                Some(format!("{title}.\n\n"))
+            } else {
+                Some(format!("{title}, Volume {vol}.\n\n"))
+            }
+        }
+        (Some(title), None) => Some(format!("{title}.\n\n")),
+        (None, Some(vol)) => Some(format!("Volume {vol}.\n\n")),
+        (None, None) => None,
+    }
+}
+
+/// Stage-2 LM fallback: extract clean book title and volume number from filename, metadata, and opening text.
+pub async fn extract_title_volume_with_llm(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    file_name: &str,
+    meta_title: Option<&str>,
+    sample_text: &str,
+) -> Result<(Option<String>, Option<String>, Option<f64>)> {
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let preview: String = sample_text.chars().take(500).collect();
+    let prompt = format!(
+        "Extract the clean book title (without release tags or volume suffix) and volume number (digits only, or null if standalone/unknown).\n\
+         Filename: {file_name}\n\
+         Metadata Title: {}\n\
+         Opening Text: {preview}\n\n\
+         Respond with ONLY JSON: {{\"title\": \"...\", \"volume\": \"...\" or null}}",
+        meta_title.unwrap_or("(none)")
+    );
+
+    let body = ChatRequest {
+        model: model.trim(),
+        messages: vec![ChatMessage {
+            role: "user",
+            content: &prompt,
+        }],
+        temperature: 0.0,
+    };
+
+    let mut req = client.post(&url).json(&body);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key.trim());
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to connect to {url}: {e:#}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("LM metadata extraction error HTTP {status}: {err_body}");
+    }
+
+    let raw: serde_json::Value = resp.json().await.context("Invalid chat completion JSON")?;
+    let cost = raw["usage"]["cost"].as_f64();
+    let content = raw["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("{}");
+    let start = content.find('{').unwrap_or(0);
+    let end = content.rfind('}').map(|i| i + 1).unwrap_or(content.len());
+    let val: serde_json::Value =
+        serde_json::from_str(&content[start..end]).context("Invalid JSON from LM metadata extraction")?;
+
+    let title = val["title"]
+        .as_str()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let volume = match &val["volume"] {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    Ok((title, volume, cost))
 }
 
 /// Zero-error parser for LLM / decision-model chapter index responses.
@@ -500,7 +591,7 @@ pub async fn filter_story_chapters(
     model: &str,
     custom_prompt: &str,
     summaries: &[(usize, String, usize, String)],
-) -> Result<Vec<usize>> {
+) -> Result<(Vec<usize>, Option<f64>)> {
     if use_decision_model {
         return filter_with_decisions_api(client, base_url, api_key, model, custom_prompt, summaries).await;
     }
@@ -540,14 +631,13 @@ pub async fn filter_story_chapters(
         anyhow::bail!("LLM error HTTP {status}: {err_body}");
     }
 
-    let parsed: ChatResponse = resp.json().await.context("Invalid chat completion JSON")?;
-    let content = parsed
-        .choices
-        .first()
-        .map(|c| c.message.content.as_str())
+    let raw: serde_json::Value = resp.json().await.context("Invalid chat completion JSON")?;
+    let cost = raw["usage"]["cost"].as_f64();
+    let content = raw["choices"][0]["message"]["content"]
+        .as_str()
         .unwrap_or("[]");
 
-    parse_keep_indices(content)
+    Ok((parse_keep_indices(content)?, cost))
 }
 
 async fn filter_with_decisions_api(
@@ -557,7 +647,7 @@ async fn filter_with_decisions_api(
     model: &str,
     custom_prompt: &str,
     summaries: &[(usize, String, usize, String)],
-) -> Result<Vec<usize>> {
+) -> Result<(Vec<usize>, Option<f64>)> {
     let url = decisions_endpoint_url(base_url);
     let instructions = format!(
         "Return true if this segment is actual story/book content (Prologue, Chapters, Epilogue, Afterword, Short Stories). \
@@ -610,25 +700,32 @@ async fn filter_with_decisions_api(
                 anyhow::bail!("Decisions API error HTTP {status}: {err_body}");
             }
             let val: serde_json::Value = resp.json().await.context("Invalid Decisions API JSON")?;
+            let cost = val["usage"]["cost"].as_f64();
             let ans = &val["answers"]["keep"];
             let keep = ans["noul"]
                 .as_f64()
                 .map(|p| p >= 0.5)
                 .or_else(|| ans["value"].as_bool())
                 .unwrap_or(false);
-            Ok::<(usize, bool), anyhow::Error>((idx, keep))
+            Ok::<(usize, bool, Option<f64>), anyhow::Error>((idx, keep, cost))
         });
     }
 
     let mut kept = Vec::new();
+    let mut total_cost = 0.0_f64;
+    let mut has_cost = false;
     while let Some(res) = set.join_next().await {
-        let (idx, keep) = res.map_err(|e| anyhow::anyhow!("Task join error: {e}"))??;
+        let (idx, keep, cost) = res.map_err(|e| anyhow::anyhow!("Task join error: {e}"))??;
+        if let Some(c) = cost {
+            total_cost += c;
+            has_cost = true;
+        }
         if keep {
             kept.push(idx);
         }
     }
     kept.sort_unstable();
-    Ok(kept)
+    Ok((kept, has_cost.then_some(total_cost)))
 }
 
 #[cfg(test)]
@@ -683,6 +780,26 @@ mod tests {
         assert_eq!(
             decisions_endpoint_url("https://openrouter.ai/api/v1"),
             "https://openrouter.ai/api/alpha/decisions"
+        );
+    }
+
+    #[test]
+    fn test_format_audio_intro() {
+        assert_eq!(
+            format_audio_intro(Some("Watership Down"), None, true, false).as_deref(),
+            Some("Watership Down.\n\n")
+        );
+        assert_eq!(
+            format_audio_intro(Some("The Eminence in Shadow"), Some("7"), true, true).as_deref(),
+            Some("The Eminence in Shadow, Volume 7.\n\n")
+        );
+        assert_eq!(
+            format_audio_intro(Some("The Eminence in Shadow, Vol. 7"), Some("7"), true, true).as_deref(),
+            Some("The Eminence in Shadow, Vol. 7.\n\n")
+        );
+        assert_eq!(
+            format_audio_intro(Some("Ignored"), Some("3"), false, true).as_deref(),
+            Some("Volume 3.\n\n")
         );
     }
 }
